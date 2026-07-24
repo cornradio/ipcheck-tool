@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+"""
+ipcheck - IP geolocation + threat assessment CLI
+Zero dependencies, uses only Python stdlib.
+Sources: ip-api.com (geo) + 11 DNSBL blacklists (threat)
+"""
+
+import sys, json, os, re, socket, urllib.request, urllib.error
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+VERSION = "1.0.0"
+
+# ── ANSI Colors ───────────────────────────────────────────────────────────────
+class C:
+    RST = "\033[0m"; B = "\033[1m"; D = "\033[2m"
+    R = "\033[91m"; G = "\033[92m"; Y = "\033[93m"; BL = "\033[94m"
+    M = "\033[95m"; CY = "\033[96m"; W = "\033[97m"
+    O = "\033[38;5;208m"
+
+# ── DNSBL Blacklists ──────────────────────────────────────────────────────────
+DNSBLS = {
+    "zen.spamhaus.org":       "Spamhaus",
+    "bl.spamcop.net":         "SpamCop",
+    "b.barracudacentral.org": "Barracuda",
+    "dnsbl.sorbs.net":        "SORBS",
+    "spam.dnsbl.sorbs.net":   "SORBS-Spam",
+    "cbl.abuseat.org":        "CBL",
+    "dnsbl-1.uceprotect.net": "UCEPROTECT-L1",
+    "dnsbl-2.uceprotect.net": "UCEPROTECT-L2",
+    "dnsbl-3.uceprotect.net": "UCEPROTECT-L3",
+    "psbl.surriel.com":       "PSBL",
+    "all.s5h.net":            "S5H",
+}
+
+# ── Geolocation ───────────────────────────────────────────────────────────────
+def geo_lookup(ip):
+    url = f"http://ip-api.com/json/{ip}?fields=status,message,country,regionName,city,lat,lon,timezone,isp,org,as,mobile,proxy,hosting,query&lang=zh-CN"
+    req = urllib.request.Request(url, headers={"User-Agent": f"ipcheck/{VERSION}"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            d = json.loads(r.read())
+            if d.get("status") != "success":
+                return None, d.get("message", "query failed")
+            return d, None
+    except Exception as e:
+        return None, str(e)
+
+# ── DNSBL Check ───────────────────────────────────────────────────────────────
+def _dnsbl_query(reversed_ip, bl_domain, bl_name):
+    try:
+        socket.gethostbyname(f"{reversed_ip}.{bl_domain}")
+        return bl_name
+    except socket.gaierror:
+        return None
+    except Exception:
+        return None
+
+def dnsbl_check(ip):
+    rev = ".".join(reversed(ip.split(".")))
+    hits = []
+    with ThreadPoolExecutor(max_workers=len(DNSBLS)) as pool:
+        futs = {pool.submit(_dnsbl_query, rev, d, n): n for d, n in DNSBLS.items()}
+        for f in as_completed(futs):
+            r = f.result()
+            if r:
+                hits.append(r)
+    return hits
+
+# ── Threat Assessment ─────────────────────────────────────────────────────────
+THREAT_LABELS = {
+    "safe":       (C.G,  "安全"),
+    "low":        (C.BL, "低风险"),
+    "suspicious": (C.Y,  "可疑"),
+    "medium":     (C.O,  "中危"),
+    "high-risk":  (C.M,  "高危"),
+    "malicious":  (C.R,  "恶意"),
+    "unknown":    (C.D,  "未知"),
+}
+
+def _bogon(ip):
+    parts = ip.split(".")
+    if len(parts) != 4: return False
+    try:
+        a, b = int(parts[0]), int(parts[1])
+    except ValueError:
+        return False
+    if a in (0, 10, 127): return True
+    if a == 172 and 16 <= b <= 31: return True
+    if a == 192 and b == 168: return True
+    if a == 169 and b == 254: return True
+    if a >= 224: return True
+    return False
+
+def assess(geo, dnsbl_hits):
+    score = 0
+    reasons = []
+
+    if geo and _bogon(geo.get("query", "")):
+        return "unknown", 0, ["private/bogon IP"]
+
+    n = len(dnsbl_hits)
+    if n:
+        score += n * 15
+        reasons.append(f"listed on {n} blacklist(s): {', '.join(dnsbl_hits)}")
+
+    if geo:
+        if geo.get("proxy"):
+            score += 20
+            reasons.append("proxy/VPN/Tor")
+        if geo.get("hosting"):
+            score += 10
+            reasons.append(f"hosting/DC ({geo.get('isp', '?')})")
+        if geo.get("mobile"):
+            score += 5
+            reasons.append("mobile network")
+
+    if score == 0:
+        lv = "safe"
+    elif score < 20:
+        lv = "low"
+    elif score < 40:
+        lv = "suspicious"
+    elif score < 70:
+        lv = "medium"
+    elif score < 90:
+        lv = "high-risk"
+    else:
+        lv = "malicious"
+
+    if not reasons:
+        reasons.append("no threat signals detected")
+
+    return lv, min(score, 100), reasons
+
+# ── Whitelist ─────────────────────────────────────────────────────────────────
+import ipaddress as _ipaddr
+
+def load_whitelist(path):
+    """Load IPs/CIDRs from whitelist file, one per line. # = comment."""
+    nets = []
+    try:
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                try:
+                    nets.append(_ipaddr.ip_network(line, strict=False))
+                except ValueError:
+                    pass  # skip invalid lines
+    except FileNotFoundError:
+        return None, f"file not found: {path}"
+    except Exception as e:
+        return None, str(e)
+    return nets, None
+
+def ip_in_whitelist(ip, nets):
+    """Check if IP falls within any whitelist network."""
+    try:
+        addr = _ipaddr.ip_address(ip)
+    except ValueError:
+        return False
+    return any(addr in net for net in nets)
+
+# ── Done/blocked list ─────────────────────────────────────────────────────────
+def load_done_list(path):
+    """Load done/blocked entries for exact string matching.
+
+    blockd.txt-style files are often messy (mixed delimiters, trailing notes,
+    inconsistent formatting), and blocked entries are always exact IPs rather
+    than CIDR ranges — so this splits each line on non-IP delimiters and keeps
+    every resulting token verbatim, instead of parsing lines as networks.
+    """
+    ips = set()
+    try:
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                for tok in re.split(r"[\s,;]+", line):
+                    if tok:
+                        ips.add(tok)
+    except FileNotFoundError:
+        return None, f"file not found: {path}"
+    except Exception as e:
+        return None, str(e)
+    return ips, None
+
+def ip_in_done(ip, done_set):
+    """Exact string match against the done/blocked set."""
+    return ip in done_set
+
+# ── Output ────────────────────────────────────────────────────────────────────
+_CN_REGION_SUFFIXES = ("特别行政区", "壮族自治区", "回族自治区", "维吾尔自治区", "自治区", "省", "市")
+
+def _cn_region_short(region):
+    """Strip trailing 省/市/自治区/特别行政区 so '福建省' -> '福建'."""
+    for suf in _CN_REGION_SUFFIXES:
+        if region.endswith(suf):
+            return region[: -len(suf)] or region
+    return region
+
+def location_label(geo):
+    """Country for foreign IPs (e.g. 泰国), province/city for CN IPs (e.g. 江苏)."""
+    if not geo:
+        return "?"
+    country = geo.get("country") or "?"
+    if country in ("中国", "China"):
+        return _cn_region_short(geo.get("regionName") or "?")
+    return country
+
+def compact_line(ip, geo, level, in_whitelist, in_done):
+    """Generate a compact plain-text line for file output."""
+    _, label = THREAT_LABELS.get(level, THREAT_LABELS["unknown"])
+    loc = location_label(geo)
+    parts = [ip, f"{loc}-{label}"]
+    if in_whitelist:
+        parts.append("白名单")
+    if in_done:
+        parts.append("已封禁")
+    return " ".join(parts)
+
+def render(ip, geo, hits, level, score, reasons, whitelist_file=None, done_file=None):
+    col, label = THREAT_LABELS.get(level, THREAT_LABELS["unknown"])
+
+    print(f"\n  {C.B}{C.CY}┌─ {ip}{C.RST}")
+
+    if whitelist_file:
+        print(f"  {C.D}│{C.RST} {C.G}{C.B}✓ Whitelist{C.RST}  {C.G}in whitelist ({whitelist_file}) — 建议不封禁{C.RST}")
+
+    if done_file:
+        print(f"  {C.D}│{C.RST} {C.CY}{C.B}✓ Done{C.RST}     {C.CY}already blocked ({done_file}) — 无需重复封禁{C.RST}")
+
+    if geo:
+        loc = " / ".join(filter(None, [geo.get("country"), geo.get("regionName"), geo.get("city")]))
+        print(f"  {C.D}│{C.RST} {C.B}Geo{C.RST}     {C.W}{loc or '?'}{C.RST}")
+        print(f"  {C.D}│{C.RST} {C.B}ISP{C.RST}     {geo.get('isp','?')} {C.D}({geo.get('org','?')}){C.RST}")
+        if geo.get("as"):
+            print(f"  {C.D}│{C.RST} {C.B}AS{C.RST}      {C.D}{geo['as']}{C.RST}")
+
+    # threat bar
+    bar_w = 20
+    filled = int(bar_w * score / 100)
+    bar = col + "█" * filled + C.D + "░" * (bar_w - filled) + C.RST
+    print(f"  {C.D}│{C.RST}")
+    print(f"  {C.D}│{C.RST} {C.B}Threat{C.RST}  {bar} {col}{C.B}{label}{C.RST} {C.D}({level}, {score}/100){C.RST}")
+    for r in reasons:
+        print(f"  {C.D}│{C.RST}         {C.D}· {r}{C.RST}")
+
+    if hits:
+        print(f"  {C.D}│{C.RST}")
+        print(f"  {C.D}│{C.RST} {C.B}DNSBL{C.RST}   {C.R}{len(hits)} hit(s){C.RST}: {', '.join(hits)}")
+
+    print(f"  {C.D}└{'─' * 50}{C.RST}\n")
+
+def render_json(ip, geo, hits, level, score, reasons, whitelist_file=None, done_file=None):
+    _, label = THREAT_LABELS.get(level, THREAT_LABELS["unknown"])
+    obj = {
+        "ip": ip,
+        "whitelist": {"matched": whitelist_file is not None, "source": whitelist_file},
+        "done": {"matched": done_file is not None, "source": done_file},
+        "geo": {k: geo.get(k) for k in ("country","regionName","city","isp","org","as","mobile","proxy","hosting")} if geo else None,
+        "threat": {"level": level, "label": label, "score": score, "reasons": reasons},
+        "dnsbl": {"hits": len(hits), "sources": hits},
+    }
+    print(json.dumps(obj, ensure_ascii=False, indent=2))
+
+# ── Main ──────────────────────────────────────────────────────────────────────
+def main():
+    args = sys.argv[1:]
+    if not args or "-h" in args or "--help" in args:
+        print("""
+  ipcheck - IP geolocation + threat assessment
+
+  Usage:  ipcheck <ip> [<ip> ...] [--json] [-w <whitelist.txt>]
+          ipcheck -f <ips.txt> [-w <whitelist.txt>] [-d <done.txt>] [-o <output.txt>]
+
+  Options:
+    --json              JSON output
+    -f, --file          read IPs from file (one per line, # = comment)
+    -w, --whitelist     whitelist file path (one IP/CIDR per line)
+    -d, --done          done/blocked file path (exact IP string match, format tolerant)
+    -o, --output        write compact results to file
+
+  Sources:  ip-api.com (geo) + 11 DNSBL blacklists (threat)
+  Levels:   safe | low | suspicious | medium | high-risk | malicious | unknown
+
+  Examples:
+    ipcheck 8.8.8.8 1.1.1.1 185.220.101.1
+    ipcheck -f ips.txt -w goodip.txt -d blocked.txt -o result.txt
+    ipcheck -w goodip.txt 101.231.216.81 8.8.8.8""")
+        sys.exit(0)
+
+    if "--version" in args:
+        print(f"ipcheck {VERSION}")
+        sys.exit(0)
+
+    json_out = "--json" in args
+    whitelist_path = None
+    done_path = None
+    input_file = None
+    output_file = None
+    ips = []
+
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-w", "--whitelist"):
+            if i + 1 < len(args):
+                whitelist_path = args[i + 1]
+                i += 2
+                continue
+            else:
+                print(f"  {C.R}error: -w requires a file path{C.RST}", file=sys.stderr)
+                sys.exit(1)
+        elif a in ("-d", "--done"):
+            if i + 1 < len(args):
+                done_path = args[i + 1]
+                i += 2
+                continue
+            else:
+                print(f"  {C.R}error: -d requires a file path{C.RST}", file=sys.stderr)
+                sys.exit(1)
+        elif a in ("-f", "--file"):
+            if i + 1 < len(args):
+                input_file = args[i + 1]
+                i += 2
+                continue
+            else:
+                print(f"  {C.R}error: -f requires a file path{C.RST}", file=sys.stderr)
+                sys.exit(1)
+        elif a in ("-o", "--output"):
+            if i + 1 < len(args):
+                output_file = args[i + 1]
+                i += 2
+                continue
+            else:
+                print(f"  {C.R}error: -o requires a file path{C.RST}", file=sys.stderr)
+                sys.exit(1)
+        elif not a.startswith("-"):
+            ips.append(a)
+        i += 1
+
+    # Load IPs from file
+    if input_file:
+        try:
+            with open(input_file) as f:
+                file_ips = [line.strip() for line in f if line.strip() and not line.startswith("#")]
+            ips = file_ips + ips
+        except FileNotFoundError:
+            print(f"  {C.R}error: file not found: {input_file}{C.RST}", file=sys.stderr)
+            sys.exit(1)
+
+    if not ips:
+        print(f"  {C.R}error: no IP address provided{C.RST}", file=sys.stderr)
+        sys.exit(1)
+
+    # Load whitelist once
+    whitelist_ips = None
+    wl_name = None
+    if whitelist_path:
+        whitelist_ips, wl_err = load_whitelist(whitelist_path)
+        if whitelist_ips is None:
+            print(f"  {C.Y}warning: whitelist: {wl_err}{C.RST}", file=sys.stderr)
+        else:
+            wl_name = os.path.basename(whitelist_path)
+
+    # Load done list once
+    done_ips = None
+    dn_name = None
+    if done_path:
+        done_ips, dn_err = load_done_list(done_path)  # exact string match
+        if done_ips is None:
+            print(f"  {C.Y}warning: done: {dn_err}{C.RST}", file=sys.stderr)
+        else:
+            dn_name = os.path.basename(done_path)
+
+    results = []
+
+    for idx, ip in enumerate(ips):
+        # Progress for batch
+        if len(ips) > 1 and not json_out:
+            print(f"  {C.D}[{idx+1}/{len(ips)}] checking {ip}...{C.RST}", file=sys.stderr)
+
+        # Check whitelist match
+        in_whitelist = ip_in_whitelist(ip, whitelist_ips) if whitelist_ips is not None else False
+
+        # Check done match
+        in_done = ip_in_done(ip, done_ips) if done_ips is not None else False
+
+        geo, err = geo_lookup(ip)
+
+        # Handle private/bogon IPs gracefully
+        if not geo and err and ("private" in err.lower() or "reserved" in err.lower() or "bogon" in err.lower()):
+            wl_display = wl_name if in_whitelist else None
+            dn_display = dn_name if in_done else None
+            results.append(compact_line(ip, None, "unknown", in_whitelist, in_done))
+            if json_out:
+                render_json(ip, None, [], "unknown", 0, ["private/bogon IP"], wl_display, dn_display)
+            else:
+                render(ip, None, [], "unknown", 0, ["private/bogon IP range — no public geo data"], wl_display, dn_display)
+            continue
+
+        if not geo:
+            results.append(f"{ip} ? error")
+            if json_out:
+                print(json.dumps({"ip": ip, "error": err}, ensure_ascii=False))
+            else:
+                print(f"  {C.R}error: geo lookup failed for {ip}: {err}{C.RST}", file=sys.stderr)
+            continue
+
+        hits = dnsbl_check(ip)
+        level, score, reasons = assess(geo, hits)
+
+        wl_display = wl_name if in_whitelist else None
+        dn_display = dn_name if in_done else None
+        results.append(compact_line(ip, geo, level, in_whitelist, in_done))
+        if json_out:
+            render_json(ip, geo, hits, level, score, reasons, wl_display, dn_display)
+        else:
+            render(ip, geo, hits, level, score, reasons, wl_display, dn_display)
+
+    # Write output file
+    if output_file and results:
+        try:
+            with open(output_file, "w") as f:
+                for line in results:
+                    f.write(line + "\n")
+            print(f"  {C.G}✓ results written to {output_file} ({len(results)} IPs){C.RST}", file=sys.stderr)
+        except Exception as e:
+            print(f"  {C.R}error: failed to write {output_file}: {e}{C.RST}", file=sys.stderr)
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>ipcheck - IP 威胁检测</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --border: #30363d;
+    --text: #c9d1d9; --dim: #6e7681; --accent: #58a6ff;
+    --safe: #3fb950; --low: #58a6ff; --susp: #d29922;
+    --medium: #e8590c; --mal: #f85149; --high: #db61e0; --unknown: #6e7681;
+    --wl: #3fb950; --bl: #f85149;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, "PingFang SC", "Segoe UI", sans-serif;
+    padding: 12px; padding-bottom: 40px;
+  }
+  h1 {
+    font-size: 18px; margin: 4px 0 12px; color: #fff;
+    display: flex; align-items: center; gap: 8px;
+  }
+  h1 .tag { font-size: 11px; color: var(--dim); font-weight: normal; }
+
+  /* Tabs */
+  .tabs { display: flex; border-bottom: 1px solid var(--border); margin-bottom: 12px; }
+  .tabs button {
+    flex: 1; background: none; border: none; color: var(--dim);
+    font-size: 12px; font-weight: 600; padding: 10px 2px; min-height: 44px;
+    border-bottom: 2px solid transparent;
+  }
+  .tabs button.active { color: #fff; border-bottom-color: var(--accent); }
+  .panel { display: none; }
+  .panel.active { display: block; }
+
+  textarea {
+    width: 100%; min-height: 110px; background: var(--panel);
+    color: var(--text); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px; font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 15px; line-height: 1.5; resize: vertical;
+  }
+  textarea:focus { outline: none; border-color: var(--accent); }
+  textarea.config { min-height: 320px; font-size: 13px; }
+  .filter-input {
+    width: 100%; background: var(--panel); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px; font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 14px; min-height: 40px; margin-bottom: 4px;
+  }
+  .filter-input:focus { outline: none; border-color: var(--accent); }
+  .jump-search-btn {
+    flex: 1; background: rgba(88,166,255,.12); color: var(--accent); border: 1px solid var(--accent);
+    border-radius: 8px; padding: 10px; font-size: 13px; font-weight: 600; min-height: 44px;
+  }
+  .jump-search-btn.hidden { display: none; }
+  .input-wrap { position: relative; }
+  .input-wrap textarea { resize: none; padding-right: 84px; padding-bottom: 40px; }
+  .comma-fix-btn {
+    position: absolute; right: 46px; bottom: 8px; width: 30px; height: 30px; padding: 0;
+    border-radius: 6px; background: rgba(110,118,129,.15); border: 1px solid var(--border);
+    color: var(--dim); font-size: 12px; font-weight: 600; display: flex;
+    align-items: center; justify-content: center;
+  }
+  .comma-fix-btn:active { color: var(--accent); border-color: var(--accent); }
+  .clear-ip-btn {
+    position: absolute; right: 8px; bottom: 8px; width: 30px; height: 30px; padding: 0;
+    border-radius: 6px; background: rgba(110,118,129,.15); border: 1px solid var(--border);
+    color: var(--dim); font-size: 15px; display: flex; align-items: center; justify-content: center;
+  }
+  .clear-ip-btn:active { color: var(--mal); border-color: var(--mal); }
+  .toggle-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--dim); }
+  .toggle-switch { position: relative; display: inline-block; width: 36px; height: 20px; flex-shrink: 0; }
+  .toggle-switch input { opacity: 0; width: 0; height: 0; }
+  .toggle-slider {
+    position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0;
+    background: var(--border); border-radius: 20px; transition: background .15s;
+  }
+  .toggle-slider::before {
+    content: ""; position: absolute; width: 16px; height: 16px; left: 2px; bottom: 2px;
+    background: #fff; border-radius: 50%; transition: transform .15s;
+  }
+  .toggle-switch input:checked + .toggle-slider { background: var(--accent); }
+  .toggle-switch input:checked + .toggle-slider::before { transform: translateX(16px); }
+  .row { display: flex; gap: 8px; margin-top: 10px; }
+  button.primary {
+    flex: 1; background: var(--accent); color: #04101c; border: none;
+    border-radius: 8px; padding: 12px; font-size: 15px; font-weight: 600;
+    min-height: 44px;
+  }
+  button.primary:disabled { background: var(--border); color: var(--dim); }
+  button.ghost {
+    background: var(--panel); color: var(--mal); border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px 14px; font-size: 13px; min-height: 40px;
+  }
+  .hint { color: var(--dim); font-size: 12px; margin-top: 6px; }
+  .status { color: var(--dim); font-size: 13px; margin: 10px 0 4px; min-height: 18px; }
+  #output, #historyList { margin-top: 8px; display: flex; flex-direction: column; gap: 10px; }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 8px; padding: 12px;
+    font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 13px;
+    overflow-x: auto;
+  }
+  .card .ip {
+    font-size: 15px; font-weight: 700; color: #fff; margin-bottom: 8px;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .copy { cursor: pointer; text-decoration: underline dotted var(--dim); user-select: none; }
+  .copy:active { color: var(--accent); }
+  .badge {
+    font-size: 11px; padding: 2px 7px; border-radius: 10px; font-weight: 600;
+  }
+  .badge.safe { background: rgba(63,185,80,.15); color: var(--safe); }
+  .badge.low { background: rgba(88,166,255,.15); color: var(--low); }
+  .badge.suspicious { background: rgba(210,153,34,.15); color: var(--susp); }
+  .badge.medium { background: rgba(232,89,12,.15); color: var(--medium); }
+  .badge.malicious { background: rgba(248,81,73,.15); color: var(--mal); }
+  .badge.high-risk { background: rgba(219,97,224,.15); color: var(--high); }
+  .badge.unknown { background: rgba(110,118,129,.15); color: var(--unknown); }
+  .badge.wl { background: rgba(63,185,80,.12); color: var(--wl); }
+  .badge.bl { background: rgba(248,81,73,.12); color: var(--bl); }
+
+  .line { color: var(--text); margin: 3px 0; white-space: pre-wrap; word-break: break-all; }
+  .line b { color: var(--dim); font-weight: 600; margin-right: 6px; }
+  .reasons { margin: 4px 0 0; padding-left: 18px; color: var(--dim); }
+  .reasons li { margin: 2px 0; }
+  .bar-wrap { display: flex; align-items: center; gap: 8px; margin: 6px 0 4px; }
+  .bar { flex: 1; height: 8px; border-radius: 4px; background: #21262d; overflow: hidden; }
+  .bar > div { height: 100%; border-radius: 4px; }
+  .bar.safe > div { background: var(--safe); }
+  .bar.low > div { background: var(--low); }
+  .bar.suspicious > div { background: var(--susp); }
+  .bar.medium > div { background: var(--medium); }
+  .bar.malicious > div { background: var(--mal); }
+  .bar.high-risk > div { background: var(--high); }
+  .bar.unknown > div { background: var(--unknown); }
+  .score { font-size: 12px; color: var(--dim); min-width: 54px; text-align: right; }
+  .card.error { border-color: var(--mal); color: var(--mal); }
+  .card.brief { padding: 10px 12px; }
+  .hint-line { color: var(--dim); font-size: 12px; margin: 4px 0 8px; }
+  .force-check {
+    background: none; border: 1px solid var(--border); color: var(--accent);
+    border-radius: 6px; padding: 6px 12px; font-size: 12px; min-height: 32px;
+  }
+
+  .hrow-wrap {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 13px;
+  }
+  .hrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .hrow .ip { color: #fff; font-weight: 700; }
+  .hrow-detail { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+  .hrow-detail.hidden { display: none; }
+  .time-info {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 20px; height: 20px; border-radius: 50%; flex-shrink: 0;
+    background: rgba(110,118,129,.15); color: var(--dim); font-size: 11px; cursor: pointer;
+  }
+  .badge.time { background: rgba(110,118,129,.12); color: var(--dim); font-weight: 500; }
+  .expand-history {
+    margin-left: auto; flex-shrink: 0; background: none; border: 1px solid var(--border); color: var(--accent);
+    border-radius: 6px; padding: 5px 10px; font-size: 12px; min-height: 32px;
+  }
+  .tally-btn {
+    flex-shrink: 0; border: 1px solid transparent; border-radius: 10px;
+    padding: 2px 7px; font-size: 11px; font-weight: 700;
+    background: rgba(110,118,129,.15); color: var(--dim);
+    min-width: 20px; text-align: center;
+    user-select: none; -webkit-user-select: none;
+  }
+  .del-history {
+    flex-shrink: 0; background: none; border: 1px solid var(--border); color: var(--mal);
+    border-radius: 6px; padding: 5px 10px; font-size: 12px; min-height: 32px;
+  }
+  .empty { color: var(--dim); font-size: 13px; text-align: center; padding: 30px 0; }
+
+  .fix-ip-btn {
+    display: block; width: 100%; margin-top: 8px; background: rgba(210,153,34,.12);
+    color: var(--susp); border: 1px solid var(--susp); border-radius: 8px;
+    padding: 10px; font-size: 13px; font-weight: 600; min-height: 40px;
+  }
+  .fix-ip-btn.hidden { display: none; }
+
+  #toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px);
+    background: #21262d; color: #fff; padding: 8px 16px; border-radius: 20px;
+    font-size: 13px; opacity: 0; transition: opacity .2s, transform .2s; pointer-events: none;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  .footer {
+    text-align: center; margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--border);
+  }
+  .footer a { color: var(--accent); font-size: 13px; text-decoration: none; }
+
+  .tab-footnote { text-align: center; color: var(--dim); font-size: 12px; margin-top: 20px; }
+  .tab-footnote a { color: var(--accent); text-decoration: none; }
+
+  .mtime-line { color: var(--dim); font-size: 12px; margin-bottom: 6px; }
+
+  .help-section { margin-bottom: 24px; }
+  .help-section h2 {
+    font-size: 15px; color: #fff; margin: 0 0 10px; border-bottom: 1px solid var(--border); padding-bottom: 6px;
+  }
+  .help-section h3 { font-size: 13px; color: var(--accent); margin: 16px 0 6px; }
+  .help-section p, .help-section li { font-size: 13px; color: var(--text); line-height: 1.6; }
+  .help-section ul { margin: 4px 0; padding-left: 20px; }
+  .help-section table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 12px; }
+  .help-section th, .help-section td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; }
+  .help-section th { background: var(--panel); color: var(--dim); }
+  .help-section code {
+    background: var(--panel); padding: 1px 5px; border-radius: 4px;
+    font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12px; color: var(--accent);
+  }
+</style>
+</head>
+<body>
+  <h1>ipcheck <span class="tag">IP 定位 + 威胁评估</span></h1>
+
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="check">查询</button>
+    <button class="tab-btn" data-tab="history">历史</button>
+    <button class="tab-btn" data-tab="whitelist">白名单</button>
+    <button class="tab-btn" data-tab="blocklist">封禁名单</button>
+    <button class="tab-btn" data-tab="help">说明</button>
+  </div>
+
+  <!-- 查询 -->
+  <div class="panel active" id="panel-check">
+    <div class="input-wrap">
+      <textarea id="ips" placeholder="输入 IP，一行一个，例如：&#10;8.8.8.8&#10;1.1.1.1&#10;185.220.101.1"></textarea>
+      <button class="comma-fix-btn" id="commaFixBtn" type="button" title="把输入框里所有逗号替换成 .">，→.</button>
+      <button class="clear-ip-btn" id="clearIpBtn" type="button" title="清空输入框">🗑️</button>
+    </div>
+    <div class="toggle-row">
+      <label class="toggle-switch">
+        <input type="checkbox" id="spaceToDotToggle" checked>
+        <span class="toggle-slider"></span>
+      </label>
+      <span>输入框内空格自动替换为 "."（方便手机打字）</span>
+    </div>
+    <button class="fix-ip-btn hidden" id="fixIpBtn" type="button"></button>
+    <div class="row"><button class="primary" id="run">查询</button></div>
+    <div class="hint">最多同时查询 30 个 IP，支持逗号或换行分隔；点击 IP 可复制；已在白名单/封禁名单或历史记录中的会跳过详细检测；回车直接查询，Option/Alt+回车换行</div>
+    <div class="status" id="checkStatus"></div>
+    <div id="output"></div>
+    <div class="tab-footnote">更多用法说明见<a href="#" data-goto-tab="help">"说明"</a>页</div>
+  </div>
+
+  <!-- 历史 -->
+  <div class="panel" id="panel-history">
+    <input type="text" id="historyFilter" class="filter-input" placeholder="按 IP 筛选，例如 142">
+    <div class="row">
+      <button class="primary" id="refreshHistory">刷新</button>
+      <button class="jump-search-btn hidden" id="jumpSearchBtn" type="button">带入查询并搜索 →</button>
+    </div>
+    <div class="status" id="historyStatus"></div>
+    <div id="historyList"></div>
+    <div class="row"><button class="ghost" id="clearHistory">清空历史</button></div>
+    <div class="tab-footnote">更多用法说明见<a href="#" data-goto-tab="help">"说明"</a>页</div>
+  </div>
+
+  <!-- 白名单 -->
+  <div class="panel" id="panel-whitelist">
+    <div class="mtime-line" id="wl-mtime"></div>
+    <textarea class="config" id="wl-content" placeholder="加载中..."></textarea>
+    <div class="row"><button class="primary" id="wl-save">保存</button></div>
+    <div class="status" id="wl-status"></div>
+    <div class="tab-footnote">更多用法说明见<a href="#" data-goto-tab="help">"说明"</a>页</div>
+  </div>
+
+  <!-- 封禁名单 -->
+  <div class="panel" id="panel-blocklist">
+    <div class="mtime-line" id="bl-mtime"></div>
+    <textarea class="config" id="bl-content" placeholder="加载中..."></textarea>
+    <div class="row"><button class="primary" id="bl-save">保存</button></div>
+    <div class="status" id="bl-status"></div>
+    <div class="tab-footnote">更多用法说明见<a href="#" data-goto-tab="help">"说明"</a>页</div>
+  </div>
+
+  <!-- 说明 -->
+  <div class="panel" id="panel-help">
+    <div class="help-section">
+      <h2>使用说明</h2>
+      <h3>查询</h3>
+      <ul>
+        <li>输入框粘贴或输入 IP，一行一个（也支持逗号分隔），点击"查询"</li>
+        <li>已经在白名单 / 封禁名单 / 历史记录里的 IP 会跳过慢查询，直接显示简要结果；想看完整数据点卡片上的"查看详情"（会强制重新查一次）</li>
+        <li>输入框右下角 🗑️ 图标一键清空</li>
+        <li>粘贴内容里检测到疑似 OCR 识别错误（比如把 IP 里的"."认成了逗号、句号或空格）会自动弹出提示按钮，点一下批量修正</li>
+        <li>"空格转 ." 开关默认开启，方便手机打字时不用切键盘找小数点，查询框和历史筛选框共用同一个开关</li>
+        <li>点击结果里的 IP 或"地区-等级"文字可以复制到剪贴板</li>
+        <li>输入框里按回车直接查询；如果要输入多行，按住 Option（Mac）/ Alt（Win/Linux）再回车可以换行</li>
+      </ul>
+      <h3>历史</h3>
+      <ul>
+        <li>只记录真正发起过的查询（白名单 / 封禁 / 历史命中而被跳过的不会重复记录）</li>
+        <li>上方输入框按 IP 关键字筛选；搜不到匹配结果时会出现"带入查询并搜索"按钮，直接把搜索词丢到查询框重新查一次</li>
+        <li>每条记录可以点"展开"查看当时的完整详情（地理位置、ISP、AS、威胁分数、DNSBL 命中等）；没有保存详情的记录（比如跳过检测的）会提示"没有保存详细数据"</li>
+        <li>每条记录右边可以单独删除，面板最下面是清空全部历史</li>
+      </ul>
+      <h3>白名单 / 封禁名单</h3>
+      <ul>
+        <li>直接编辑 <code>goodip.txt</code> / <code>blocked.txt</code> 的原始文本内容，保存后立即生效，不需要重启</li>
+        <li>白名单支持 IP 或 CIDR 网段（如 <code>1.2.3.0/24</code>），<code>#</code> 开头的行当注释</li>
+        <li>封禁名单按精确字符串匹配，不要求规范格式，可以直接粘贴杂乱的记录</li>
+        <li>页面上方会显示文件的最后修改时间（直接读取文件系统的修改时间，不是单独维护的时间戳）</li>
+      </ul>
+      <h3>下载源码</h3>
+      <p>页面最下面的链接，把 <code>ipcheck</code> / <code>server.py</code> / <code>index.html</code> / <code>README.md</code> 打包成 zip 下载，不包含名单和历史等数据文件。</p>
+    </div>
+
+    <div class="help-section">
+      <h2>威胁等级判定方法</h2>
+      <p>综合两个数据来源判定：<strong>ip-api.com</strong>（地理位置、ISP、是否代理/VPN/Tor、是否数据中心/云服务器、是否移动网络）和 <strong>11 个 DNSBL 黑名单</strong>（Spamhaus、SpamCop、Barracuda、SORBS、SORBS-Spam、CBL、UCEPROTECT-L1/L2/L3、PSBL、S5H）。</p>
+      <p>打分规则（初始 0 分，封顶 100 分）：</p>
+      <table>
+        <tr><th>命中项</th><th>加分</th></tr>
+        <tr><td>每命中 1 个 DNSBL 黑名单</td><td>+15（最多 11 项）</td></tr>
+        <tr><td>是代理 / VPN / Tor 出口</td><td>+20</td></tr>
+        <tr><td>是数据中心 / 云服务器 IP</td><td>+10</td></tr>
+        <tr><td>是移动网络 IP</td><td>+5</td></tr>
+      </table>
+      <p>私有 / 保留地址段（如 <code>10.x</code>、<code>192.168.x</code>、<code>172.16-31.x</code> 等）直接判定为"未知"，不参与打分。</p>
+      <p>等级对应的分数区间：</p>
+      <table>
+        <tr><th>等级</th><th>分数区间</th></tr>
+        <tr><td>安全</td><td>0</td></tr>
+        <tr><td>低风险</td><td>1 – 19</td></tr>
+        <tr><td>可疑</td><td>20 – 39</td></tr>
+        <tr><td>中危</td><td>40 – 69</td></tr>
+        <tr><td>高危</td><td>70 – 89</td></tr>
+        <tr><td>恶意</td><td>90 – 100</td></tr>
+      </table>
+      <p class="hint-line">这是一套启发式打分，不是权威结论——命中黑名单、云服务器、移动网络这些信号只代表统计意义上的风险倾向，实际是否封禁建议结合具体场景判断。</p>
+    </div>
+
+    <div class="footer"><a href="/api/download-source">下载源码</a></div>
+  </div>
+
+  <div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+}
+
+// ── Toast + copy-to-clipboard ────────────────────────────────────────────────
+let toastTimer = null;
+function toast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 1400);
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("已复制 " + text);
+    return;
+  } catch (e) { /* fall through to legacy path */ }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    document.body.removeChild(ta);
+    toast("已复制 " + text);
+  } catch (e) {
+    toast("复制失败");
+  }
+}
+
+document.body.addEventListener("click", (e) => {
+  const el = e.target.closest(".copy");
+  if (el) copyText(el.dataset.ip || el.textContent.trim());
+  const info = e.target.closest(".time-info");
+  if (info) toast(info.dataset.time); // mobile has no hover; tap shows it instead
+});
+
+// ── Tabs ──────────────────────────────────────────────────────────────────────
+const tabLoaders = {
+  history: loadHistory,
+  whitelist: () => loadConfig("whitelist"),
+  blocklist: () => loadConfig("blocklist"),
+};
+
+function showTab(name) {
+  document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === "panel-" + name));
+  if (tabLoaders[name]) tabLoaders[name]();
+}
+
+document.querySelectorAll(".tab-btn").forEach(b => b.addEventListener("click", () => showTab(b.dataset.tab)));
+
+document.body.addEventListener("click", (e) => {
+  const link = e.target.closest("[data-goto-tab]");
+  if (!link) return;
+  e.preventDefault();
+  showTab(link.dataset.gotoTab);
+});
+
+// ── 查询 tab ──────────────────────────────────────────────────────────────────
+const MAX_IPS_PER_REQUEST = 30; // mirrors server.py's cap
+const runBtn = $("run"), ipsEl = $("ips"), checkStatus = $("checkStatus"), outEl = $("output"), fixIpBtn = $("fixIpBtn");
+
+// OCR often mis-recognizes the "." in an IP as some other punctuation
+// (，。、· etc), or drops it down to a plain space. Punctuation case: match
+// anywhere in the text. Space case: only match a whole line that's *exactly*
+// 4 number groups + spaces (nothing else), so we don't merge two legit IPs
+// that are already correctly dotted and just happen to share a line.
+const GARBLED_IP_RE = /\b(\d{1,3})[^\d.\s](\d{1,3})[^\d.\s](\d{1,3})[^\d.\s](\d{1,3})\b/g;
+const GARBLED_IP_SPACE_RE = /^(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})$/;
+
+function countGarbledIps(text) {
+  let m, count = 0;
+  GARBLED_IP_RE.lastIndex = 0;
+  while ((m = GARBLED_IP_RE.exec(text))) {
+    if ([m[1], m[2], m[3], m[4]].map(Number).every(n => n <= 255)) count++;
+  }
+  for (const line of text.split("\n")) {
+    const mm = line.trim().match(GARBLED_IP_SPACE_RE);
+    if (mm && [mm[1], mm[2], mm[3], mm[4]].map(Number).every(n => n <= 255)) count++;
+  }
+  return count;
+}
+
+function fixGarbledIps(text) {
+  GARBLED_IP_RE.lastIndex = 0;
+  let fixed = text.replace(GARBLED_IP_RE, (whole, a, b, c, d) =>
+    [a, b, c, d].map(Number).every(n => n <= 255) ? `${a}.${b}.${c}.${d}` : whole
+  );
+  return fixed.split("\n").map(line => {
+    const mm = line.trim().match(GARBLED_IP_SPACE_RE);
+    if (mm && [mm[1], mm[2], mm[3], mm[4]].map(Number).every(n => n <= 255)) {
+      return `${mm[1]}.${mm[2]}.${mm[3]}.${mm[4]}`;
+    }
+    return line;
+  }).join("\n");
+}
+
+function checkGarbledIps() {
+  const n = countGarbledIps(ipsEl.value);
+  fixIpBtn.classList.toggle("hidden", n === 0);
+  if (n > 0) fixIpBtn.textContent = `检测到 ${n} 处疑似 OCR 分隔符错误，点击一键替换为 "."`;
+}
+
+fixIpBtn.addEventListener("click", () => {
+  ipsEl.value = fixGarbledIps(ipsEl.value);
+  fixIpBtn.classList.add("hidden");
+  toast("已替换为标准 IP 格式");
+});
+
+ipsEl.addEventListener("input", checkGarbledIps);
+
+// Enter submits the query; hold Option (Mac) / Alt (Win/Linux) + Enter to
+// insert a newline instead for multi-line input.
+ipsEl.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.isComposing) return; // don't hijack IME confirmation
+  if (e.altKey) return; // let the default newline insertion happen
+  e.preventDefault();
+  run();
+});
+
+$("clearIpBtn").addEventListener("click", () => {
+  ipsEl.value = "";
+  checkGarbledIps();
+  ipsEl.focus();
+});
+
+// The smart OCR-garbling detector only fires when it's confident (see below) —
+// it misses plenty of real cases (e.g. a single stray comma among otherwise
+// correct dots: "64.62.197,233"). Keep a plain, always-visible, no-guessing
+// button as a manual fallback: click = every comma in the box becomes a dot.
+$("commaFixBtn").addEventListener("click", () => {
+  const before = ipsEl.value;
+  const after = before.replace(/,/g, ".");
+  if (after === before) { toast("没有逗号需要替换"); return; }
+  ipsEl.value = after;
+  checkGarbledIps();
+  toast('已将逗号替换为 "."');
+});
+
+// Space-bar is much easier to hit than "." on a phone's numeric keypad, and
+// an IP is nothing but digits and dots — so let space stand in for it. Toggle
+// is user-controlled and remembered across visits. Shared by the 查询
+// textarea and the 历史 filter input — both are places you type IPs.
+const SPACE_TO_DOT_KEY = "ipcheck_space_to_dot";
+const spaceToDotToggle = $("spaceToDotToggle");
+spaceToDotToggle.checked = localStorage.getItem(SPACE_TO_DOT_KEY) !== "0";
+spaceToDotToggle.addEventListener("change", () => {
+  localStorage.setItem(SPACE_TO_DOT_KEY, spaceToDotToggle.checked ? "1" : "0");
+});
+
+function spaceToDotBeforeInput(e) {
+  if (!spaceToDotToggle.checked) return;
+  if (e.inputType === "insertText" && e.data === " ") {
+    e.preventDefault();
+    const el = e.target;
+    const start = el.selectionStart, end = el.selectionEnd, val = el.value;
+    el.value = val.slice(0, start) + "." + val.slice(end);
+    el.selectionStart = el.selectionEnd = start + 1;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+}
+
+ipsEl.addEventListener("beforeinput", spaceToDotBeforeInput);
+
+function badges(r) {
+  let h = `<span class="badge ${r.level}">${esc(r.location)}-${esc(r.label)}</span>`;
+  if (r.whitelisted) h += `<span class="badge wl">白名单</span>`;
+  if (r.blocked) h += `<span class="badge bl">已封禁</span>`;
+  return h;
+}
+
+// Shared by the 查询 tab's full-result card and the 历史 tab's expandable detail.
+function renderDetailBody(r) {
+  const level = r.level || "unknown";
+  const geo = r.geo;
+  const loc = geo ? [geo.country, geo.regionName, geo.city].filter(Boolean).join(" / ") : null;
+  let html = "";
+  if (geo) {
+    html += `<div class="line"><b>Geo</b>${esc(loc || "?")}</div>`;
+    html += `<div class="line"><b>ISP</b>${esc(geo.isp || "?")} (${esc(geo.org || "?")})</div>`;
+    if (geo.as) html += `<div class="line"><b>AS</b>${esc(geo.as)}</div>`;
+  }
+  html += `<div class="bar-wrap"><div class="bar ${level}"><div style="width:${r.score || 0}%"></div></div><div class="score">${r.score || 0}/100</div></div>`;
+  if (r.reasons && r.reasons.length) {
+    html += `<ul class="reasons">${r.reasons.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  }
+  if (r.hits && r.hits.length) {
+    html += `<div class="line"><b>DNSBL</b>${r.hits.length} hit(s): ${esc(r.hits.join(", "))}</div>`;
+  }
+  if (!geo && (!r.reasons || !r.reasons.length) && (!r.hits || !r.hits.length)) {
+    html += `<div class="line hint-line">这条记录没有保存详细数据</div>`;
+  }
+  return html;
+}
+
+function renderCard(r) {
+  if (!r.ok) {
+    return `<div class="card error"><div class="ip">${esc(r.ip)}</div><div class="line">✗ ${esc(r.error)}</div></div>`;
+  }
+  if (r.brief) {
+    let h = `<div class="card brief">`;
+    h += `<div class="ip"><span class="copy" data-ip="${esc(r.ip)}">${esc(r.ip)} 📋</span>`;
+    if (r.whitelisted) h += `<span class="badge wl">白名单</span>`;
+    if (r.blocked) h += `<span class="badge bl">已封禁</span>`;
+    if (r.fromHistory) h += `<span class="badge time">历史命中</span>`;
+    h += `</div>`;
+    if (r.fromHistory) {
+      const t = (r.priorTs || "").slice(5, 16).replace("T", " ");
+      h += `<div class="line hint-line">最近一次查询（${esc(t)}）：${esc(r.priorLocation || "?")}-${esc(r.priorLabel || "?")}，已跳过重复检测</div>`;
+    } else {
+      h += `<div class="line hint-line">已在名单中，跳过详细检测以节省时间</div>`;
+    }
+    h += `<button class="force-check" data-ip="${esc(r.ip)}">查看详情</button>`;
+    h += `</div>`;
+    return h;
+  }
+  let html = `<div class="card">`;
+  html += `<div class="ip"><span class="copy" data-ip="${esc(r.ip)}">${esc(r.ip)} 📋</span> ${badges(r)}</div>`;
+  html += renderDetailBody(r);
+  html += `</div>`;
+  return html;
+}
+
+document.body.addEventListener("click", async (e) => {
+  const btn = e.target.closest(".force-check");
+  if (!btn) return;
+  const ip = btn.dataset.ip;
+  const card = btn.closest(".card");
+  btn.disabled = true;
+  btn.textContent = "查询中...";
+  try {
+    const res = await fetch("/api/check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ips: ip, force: true })
+    });
+    const data = await res.json();
+    if (res.ok && data.results && data.results[0]) {
+      card.outerHTML = renderCard(data.results[0]);
+    } else {
+      toast(data.error || "查询失败");
+      btn.disabled = false;
+      btn.textContent = "查看详情";
+    }
+  } catch (err) {
+    toast("查询失败：" + err.message);
+    btn.disabled = false;
+    btn.textContent = "查看详情";
+  }
+});
+
+async function run() {
+  const ips = ipsEl.value.trim();
+  if (!ips) { checkStatus.textContent = "请输入至少一个 IP"; return; }
+  runBtn.disabled = true;
+  runBtn.textContent = "查询中...";
+  checkStatus.textContent = "正在查询，DNSBL 检测可能需要几秒...";
+  outEl.innerHTML = "";
+  try {
+    const res = await fetch("/api/check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ips })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      checkStatus.textContent = data.error || "查询失败";
+      return;
+    }
+    checkStatus.textContent = `完成，共 ${data.results.length} 个结果`;
+    outEl.innerHTML = data.results.map(renderCard).join("");
+  } catch (e) {
+    checkStatus.textContent = "网络错误：" + e.message;
+  } finally {
+    runBtn.disabled = false;
+    runBtn.textContent = "查询";
+  }
+}
+runBtn.addEventListener("click", run);
+
+// ── 历史 tab ──────────────────────────────────────────────────────────────────
+const historyList = $("historyList"), historyStatus = $("historyStatus"), historyFilterEl = $("historyFilter"),
+      jumpSearchBtn = $("jumpSearchBtn");
+let historyEntries = [];
+
+// Purely-for-fun manual tally: neutral gray at 0, translucent red once it's >0.
+function tallyStyle(n) {
+  if (!n) return ""; // 0 stays the translucent neutral default from the .tally-btn class
+  return "background: var(--mal); border-color: var(--mal); color: #fff;"; // >0 = solid, opaque
+}
+
+function renderHistoryRow(e) {
+  const time = (e.ts || "").slice(5, 16).replace("T", " "); // MM-DD HH:MM
+  const locLabel = `${e.location}-${e.label}`;
+  let h = `<div class="hrow-wrap" data-row-id="${esc(e.id)}">`;
+  h += `<div class="hrow">`;
+  h += `<span class="time-info" title="${esc(time)}" data-time="${esc(time)}">i</span>`;
+  h += `<span class="ip copy" data-ip="${esc(e.ip)}">${esc(e.ip)} 📋</span>`;
+  h += `<span class="badge ${e.level} copy" data-ip="${esc(locLabel)}">${esc(locLabel)} 📋</span>`;
+  if (e.whitelisted) h += `<span class="badge wl">白</span>`;
+  if (e.blocked) h += `<span class="badge bl">封</span>`;
+  h += `<button class="tally-btn" data-id="${esc(e.id)}" style="${tallyStyle(e.tally)}" title="点击 +1，右键或长按归零">${e.tally || 0}</button>`;
+  h += `<button class="expand-history" data-id="${esc(e.id)}">展开</button>`;
+  h += `<button class="del-history" data-id="${esc(e.id)}">删除</button>`;
+  h += `</div>`;
+  h += `<div class="hrow-detail hidden" id="detail-${esc(e.id)}">${renderDetailBody(e)}</div>`;
+  h += `</div>`;
+  return h;
+}
+
+function applyHistoryFilter() {
+  const q = historyFilterEl.value.trim();
+  const filtered = q ? historyEntries.filter(e => e.ip.includes(q)) : historyEntries;
+  if (!filtered.length) {
+    historyList.innerHTML = `<div class="empty">${q ? "没有匹配的 IP" : "暂无查询历史"}</div>`;
+  } else {
+    historyList.innerHTML = filtered.map(renderHistoryRow).join("");
+  }
+  historyStatus.textContent = q
+    ? `匹配 ${filtered.length} / ${historyEntries.length} 条`
+    : (historyEntries.length ? `共 ${historyEntries.length} 条` : "");
+  // Only offer "jump to search" when a search actually came up empty —
+  // hidden (and taking no layout space) the rest of the time.
+  jumpSearchBtn.classList.toggle("hidden", !(q && filtered.length === 0));
+}
+
+async function loadHistory() {
+  historyStatus.textContent = "加载中...";
+  try {
+    const res = await fetch("/api/history");
+    const data = await res.json();
+    historyEntries = data.entries || [];
+    applyHistoryFilter();
+  } catch (e) {
+    historyStatus.textContent = "加载失败：" + e.message;
+  }
+}
+
+historyFilterEl.addEventListener("input", applyHistoryFilter);
+historyFilterEl.addEventListener("beforeinput", spaceToDotBeforeInput);
+
+$("jumpSearchBtn").addEventListener("click", () => {
+  const q = historyFilterEl.value.trim();
+  if (!q) return;
+  ipsEl.value = q;
+  checkGarbledIps();
+  showTab("check");
+  run();
+});
+
+$("refreshHistory").addEventListener("click", loadHistory);
+$("clearHistory").addEventListener("click", async () => {
+  if (!confirm("确定清空全部查询历史？")) return;
+  try {
+    await fetch("/api/history/clear", { method: "POST" });
+    toast("已清空");
+    loadHistory();
+  } catch (e) {
+    toast("清空失败");
+  }
+});
+
+document.body.addEventListener("click", (e) => {
+  const btn = e.target.closest(".expand-history");
+  if (!btn) return;
+  const detail = document.getElementById("detail-" + btn.dataset.id);
+  const collapsed = detail.classList.toggle("hidden");
+  btn.textContent = collapsed ? "展开" : "收起";
+});
+
+// Just-for-fun manual tally on each history row: click = +1, right-click
+// (desktop) or long-press (touch, since there's no right-click on a phone) = reset to 0.
+async function bumpTally(id, op) {
+  try {
+    const res = await fetch("/api/history/tally", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, op })
+    });
+    const data = await res.json();
+    if (!res.ok) { toast(data.error || "操作失败"); return; }
+    const entry = historyEntries.find(x => x.id === id);
+    if (entry) entry.tally = data.tally;
+    const btn = document.querySelector(`.tally-btn[data-id="${id}"]`);
+    if (btn) {
+      btn.textContent = data.tally;
+      btn.setAttribute("style", tallyStyle(data.tally));
+    }
+  } catch (err) {
+    toast("操作失败：" + err.message);
+  }
+}
+
+let tallyLongPressed = false, tallyPressTimer = null;
+
+document.body.addEventListener("click", (e) => {
+  const btn = e.target.closest(".tally-btn");
+  if (!btn) return;
+  if (tallyLongPressed) { tallyLongPressed = false; return; } // suppress the click that follows a long-press
+  bumpTally(btn.dataset.id, "inc");
+});
+
+document.body.addEventListener("contextmenu", (e) => {
+  const btn = e.target.closest(".tally-btn");
+  if (!btn) return;
+  e.preventDefault();
+  bumpTally(btn.dataset.id, "reset");
+});
+
+historyList.addEventListener("touchstart", (e) => {
+  const btn = e.target.closest(".tally-btn");
+  if (!btn) return;
+  tallyLongPressed = false;
+  tallyPressTimer = setTimeout(() => {
+    tallyLongPressed = true;
+    bumpTally(btn.dataset.id, "reset");
+  }, 550);
+});
+historyList.addEventListener("touchend", () => clearTimeout(tallyPressTimer));
+historyList.addEventListener("touchmove", () => clearTimeout(tallyPressTimer));
+
+document.body.addEventListener("click", async (e) => {
+  const btn = e.target.closest(".del-history");
+  if (!btn) return;
+  const id = btn.dataset.id;
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/history/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id })
+    });
+    if (res.ok) {
+      historyEntries = historyEntries.filter(entry => entry.id !== id);
+      applyHistoryFilter();
+      toast("已删除");
+    } else {
+      toast("删除失败");
+      btn.disabled = false;
+    }
+  } catch (err) {
+    toast("删除失败：" + err.message);
+    btn.disabled = false;
+  }
+});
+
+// ── 白名单 / 封禁名单 tabs ────────────────────────────────────────────────────
+const CONFIG_API = { whitelist: "/api/whitelist", blocklist: "/api/blocklist" };
+
+async function loadConfig(kind) {
+  const prefix = kind === "whitelist" ? "wl" : "bl";
+  const textarea = $(prefix + "-content"), status = $(prefix + "-status"), mtimeEl = $(prefix + "-mtime");
+  status.textContent = "加载中...";
+  try {
+    const res = await fetch(CONFIG_API[kind]);
+    const data = await res.json();
+    textarea.value = data.content || "";
+    mtimeEl.textContent = data.mtime ? `最后修改：${data.mtime}` : "文件不存在";
+    status.textContent = "";
+  } catch (e) {
+    status.textContent = "加载失败：" + e.message;
+  }
+}
+
+async function saveConfig(kind) {
+  const prefix = kind === "whitelist" ? "wl" : "bl";
+  const textarea = $(prefix + "-content"), status = $(prefix + "-status"), btn = $(prefix + "-save"),
+        mtimeEl = $(prefix + "-mtime");
+  btn.disabled = true;
+  status.textContent = "保存中...";
+  try {
+    const res = await fetch(CONFIG_API[kind], {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: textarea.value })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      status.textContent = data.error || "保存失败";
+    } else {
+      status.textContent = `已保存（${data.lines} 行）`;
+      if (data.mtime) mtimeEl.textContent = `最后修改：${data.mtime}`;
+      toast("已保存");
+    }
+  } catch (e) {
+    status.textContent = "保存失败：" + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$("wl-save").addEventListener("click", () => saveConfig("whitelist"));
+$("bl-save").addEventListener("click", () => saveConfig("blocklist"));
+</script>
+</body>
+</html>
